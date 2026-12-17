@@ -5,7 +5,7 @@ This document provides the authoritative reference map, external security and ke
 - **Verification Baseline:** Windows 11 Build `26300` / Windows Software Development Kit (SDK) `10.0.28000.0` (external URLs and SDK paths checked `2026-12-17`)
 - **Companion Documents:**
   - Suite overview, reading paths, & [Glossary](README.md#glossary) → [`README.md`](README.md)
-  - 16 pre-design architectural verification questions → [`DESIGN_QUESTIONS.md`](DESIGN_QUESTIONS.md)
+  - 17 pre-design architectural verification questions → [`DESIGN_QUESTIONS.md`](DESIGN_QUESTIONS.md)
   - Coding-agent & implementer invariant checklist → [`IMPLEMENTATION_CHECKLIST.md`](IMPLEMENTATION_CHECKLIST.md)
   - Named Pipe framing, buffer quotas, cancellation, overlapped I/O, I/O Completion Ports (IOCP), Windows Thread Pool I/O (`PTP_IO`), `CreateIoRing`, & C99 Application Binary Interface (ABI) → [`01_named_pipe_protocol_and_async_io.md`](01_named_pipe_protocol_and_async_io.md)
   - Squatting defenses, `FILE_CREATE_PIPE_INSTANCE (0x0004)` hardening, Security Quality of Service (SQOS), `TSA://ProcUnique`, AppContainer (AC) namespaces, & pre-connected handle handoff → [`02_security_namespaces_and_hardening.md`](02_security_namespaces_and_hardening.md)
