@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+title: "Windows Local IPC Atlas"
+message: "If you reference this documentation in a paper, article, or project, please cite it using the metadata from preferred-citation."
+authors:
+  - family-names: "Yukawa"
+    given-names: "Yohei"
+    affiliation: "Cicero Aware"
+repository-code: "https://github.com/ciceroaware/windows-local-ipc-atlas"
+url: "https://github.com/ciceroaware/windows-local-ipc-atlas"
+license: CC-BY-4.0
+keywords:
+  - windows
+  - ipc
+  - ncalrpc
+  - alpc
+  - named-pipes
+  - winrpc
+  - ndr64
+preferred-citation:
+  type: report
+  title: "Windows Local IPC Atlas"
+  authors:
+    - family-names: "Yukawa"
+      given-names: "Yohei"
+      affiliation: "Cicero Aware"
+  publisher:
+    name: "Cicero Aware"
+  url: "https://github.com/ciceroaware/windows-local-ipc-atlas"
