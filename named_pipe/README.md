@@ -6,7 +6,7 @@
 
 A **language-agnostic, Application Binary Interface (ABI)-first engineering reference** for building secure, high-throughput Windows Named Pipe Inter-Process Communication (IPC) servers and clients in **any programming language** (C, C++, Rust, Go, Zig, C#, etc.) using strictly documented public Win32 Application Programming Interfaces (APIs) and kernel Named Pipe File System (`npfs.sys`) contracts.
 
-Instead of freezing one opinionated library, this suite documents the OS/ABI contracts, failure modes, and architectural questions that determine whether a Windows Named Pipe design survives contact with real framing, backpressure, concurrency, and cross-sandbox security constraints—see [`MOTIVATION.md`](../MOTIVATION.md) for the full background and [`DESIGN_QUESTIONS.md`](DESIGN_QUESTIONS.md) for the 17-question pre-design verification catalog.
+Instead of freezing one opinionated library, this suite documents the OS/ABI contracts, failure modes, and architectural questions that determine whether a Windows Named Pipe design survives contact with real framing, backpressure, concurrency, and cross-sandbox security constraints—see [`MOTIVATION.md`](../MOTIVATION.md) for the full background and [`DESIGN_QUESTIONS.md`](DESIGN_QUESTIONS.md) for the 18-question pre-design verification catalog.
 
 | Property | Details |
 |---|---|
@@ -38,7 +38,7 @@ Instead of freezing one opinionated library, this suite documents the OS/ABI con
 | Document | Role |
 |---|---|
 | [`MOTIVATION.md`](../MOTIVATION.md) | **Why This Reference Exists** — Late-discovered constraints, *knowing what to verify*, preserving design freedom vs. libraries, and coding agents as readers. |
-| [`DESIGN_QUESTIONS.md`](DESIGN_QUESTIONS.md) | **17 Pre-Design Verification Questions** — Architectural questions (`Q1–Q17`), late-discovery impact, current tagged findings, and independent verification paths. |
+| [`DESIGN_QUESTIONS.md`](DESIGN_QUESTIONS.md) | **18 Pre-Design Verification Questions** — Architectural questions (`Q1–Q18`), late-discovery impact, current tagged findings, and independent verification paths. |
 | [`IMPLEMENTATION_CHECKLIST.md`](IMPLEMENTATION_CHECKLIST.md) | **Coding Agent & Implementer Checklist** — Self-contained invariant checklist (security, framing, cancellation, overlapped/IOCP/`PTP_IO`/IoRing, FFI pinning) for direct prompt injection. |
 
 ### Core Technical Reference (`01`–`03`)
