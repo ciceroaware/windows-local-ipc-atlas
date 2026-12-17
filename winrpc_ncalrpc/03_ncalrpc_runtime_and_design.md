@@ -144,7 +144,7 @@ sequenceDiagram
 - **Graceful stop:** While running, the binary is locked (`ERROR_SHARING_VIOLATION = 32`). On `SERVICE_CONTROL_STOP`, the service **SHOULD** release-store `reattach_required = 1` in its read-only shared-memory section (§3.2), complete in-flight async calls (`~0.4 ms`), call `RpcServerUnregisterIf(..., TRUE)`, and exit (`~49 ms`). Kernel ALPC frees `\RPC Control\<StaticEndpoint>` immediately even while clients hold open `RPC_BINDING_HANDLE`s, so `CopyFileW` (`~1 ms`) + restart (`~34 ms`, `~83 ms` total downtime) binds with `0 (RPC_S_OK)` and zero `1740`.
 - **Client reconnect & stale contexts:** Existing `QOS_V3.Sid`-pinned bindings auto-reconnect (`RPC_S_OK`; calls in the dead gap fail fast in `~77 µs` with `1722`). Stale `[context_handle]` calls return **`ERROR_INVALID_HANDLE (6)`** (`= RPC_X_SS_CONTEXT_MISMATCH`); clients **MUST** destroy them locally with `RpcSmDestroyClientContext(&h_ctx)` and open a fresh session.
 - **Zero reconnect storms & crash coverage:** To prevent thundering herds, clients **SHOULD** also arm a `PTP_WAIT` on `[out, system_handle(sh_process, SYNCHRONIZE)]` setting an atomic `service_dead = 1` flag **without issuing eager reconnect RPCs** (idle clients issue `0` RPCs during upgrades and lazily re-attach on next activity).
-- **Interface evolution:** Upgraded services **MAY** co-register `V1` and `V2` via separate `RpcServerRegisterIf3` calls on the same ALPC port.
+- **Interface evolution & `version(Major.Minor)` matching (`[SPEC]` / `[API]` / `[RECOMMENDED]`):** DCE/WinRPC interface negotiation matches the interface UUID and **`MajorVersion` strictly**, and accepts any client with **`Server.MinorVersion >= Client.MinorVersion`** (minor-version bumps **MUST** be strictly append-only at the end of the dispatch table without mutating existing `OpNum`s or wire signatures; mismatched major version or unknown UUID fails with **`RPC_S_UNKNOWN_IF (1717)`**, and calling a higher-minor `OpNum` against an older server fails with **`RPC_S_PROCNUM_OUT_OF_RANGE (1745)`**). For breaking changes, bump `MajorVersion` (or mint a new UUID) and co-register `V1` and `V2` via separate `RpcServerRegisterIf3` calls on the same ALPC port.
 - **Security invariant (`[API]` / `[OBSERVED]`):** Because `RPC_SECURITY_QOS_V3_W.Sid` pins `S-1-5-80-...` with `RPC_C_QOS_CAPABILITIES_MUTUAL_AUTH`, no non-SCM process can impersonate the service; the `~35 ms` exit-to-start gap is strictly an availability gap (`0 ms` peer-hijack window—a local squatter claiming the freed endpoint name during that gap is rejected by SID-pinned clients with `ERROR_ACCESS_DENIED = 5`, though it can cause `RPC_S_DUPLICATE_ENDPOINT = 1740` for the restarting service).
 
 ---
@@ -201,7 +201,7 @@ RPC_STATUS st = RpcBindingSetAuthInfoExW(
 ```
 
 **Normative Rules:**
-- Clients **MUST** pass `ServerPrincName = NULL`, `AuthnLevel = RPC_C_AUTHN_LEVEL_PKT_PRIVACY (6)`, `AuthnSvc = RPC_C_AUTHN_WINNT (10)`, `AuthIdentity = NULL`, `AuthzSvc = RPC_C_AUTHZ_NONE (0)`, and `RPC_SECURITY_QOS_V3_W` with `Sid` pointing to the expected binary SID. Mismatched server SIDs fail in kernel ALPC with **`ERROR_ACCESS_DENIED (5)`**.
+- Clients **MUST** pass `ServerPrincName = NULL`, `AuthnLevel = RPC_C_AUTHN_LEVEL_PKT_PRIVACY (6)`, `AuthnSvc = RPC_C_AUTHN_WINNT (10)`, `AuthIdentity = NULL`, `AuthzSvc = RPC_C_AUTHZ_NONE (0)`, and `RPC_SECURITY_QOS_V3_W` with `Sid` pointing to the expected binary SID. Mismatched server SIDs fail in kernel ALPC with **`ERROR_ACCESS_DENIED (5)`**. Prefer `QOS_V3_W.Sid` over string `ServerPrincName` (`QOS` v1), which performs local account-name lookup and fails locally with **`ERROR_NONE_MAPPED (1332)`** (not `RPC_S_SEC_PKG_ERROR = 1825`) on unresolvable strings before any ALPC check runs.
 - Servers **SHOULD NOT** call `RpcServerRegisterAuthInfoW` on `ncalrpc`; kernel ALPC handles local authentication natively.
 
 ### 2.2 Dual Security Descriptors (Dual-SD), AppContainer vs. Less Privileged AppContainer (LPAC), & Interface Multiplexing
@@ -224,7 +224,7 @@ D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)(A;;GRGW;;;AC)S:(ML;;NW;;;LW)
 
 **Normative Rules:**
 - **Dual-SD Mandate (`[RECOMMENDED]` / `[OBSERVED]`):** Servers **MUST** supply an explicit `SecurityDescriptor` to **both** `RpcServerUseProtseqEpW` (governs `NtAlpcConnectPort`) **and** the 8th parameter of **every** `RpcServerRegisterIf3` call in the process—never `NULL`.
-- **Narrowing Discretionary Access Control Lists (DACLs) (`[RECOMMENDED]`):** Private per-user tools **SHOULD** use `D:(A;;GA;;;<UserSid>)`. Co-hosted administrative interfaces **MUST** use an admin-only SD such as `D:(A;;GA;;;SY)(A;;GA;;;BA)` (or `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0;;;OW)` in same-user hosts), rejecting unprivileged callers before unmarshaling with `ERROR_ACCESS_DENIED (5)`.
+- **Narrowing Discretionary Access Control Lists (DACLs) & Per-User AppContainer Isolation (`[OBSERVED]` / `[RECOMMENDED]`):** Private per-user tools serving Medium-IL callers only **SHOULD** use `D:(A;;GA;;;<UserSid>)`. An interactive non-service per-user daemon that **also** serves its own user's AppContainers **SHOULD** pass `D:(A;;GA;;;<UserSid>)(A;;GRGW;;;AC)S:(ML;;NW;;;LW)` (omitting `AU` and `WD`) to **both** Dual-SDs: under Windows' two-pass AppContainer `SeAccessCheck`, `AC` (`S-1-15-2-1`) matches only Pass 2, so omitting `AU`/`WD` natively rejects other logged-in users' AppContainers in Pass 1 (`err = 5`, `[OBSERVED]`) without Conditional ACEs, whereas copying a multi-user service template containing `AU + AC` admits other users' AppContainers (`err = 0`, `[OBSERVED]`) unless `IfCallback` explicitly verifies `TokenUser == <UserSid>` via `RpcImpersonateClient` + `OpenThreadToken(..., OpenAsSelf = TRUE)` (also verify `TokenSessionId` / session-scoped endpoints on multi-session RDP hosts). Co-hosted administrative interfaces **MUST** use an admin-only SD such as `D:(A;;GA;;;SY)(A;;GA;;;BA)` (or `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0;;;OW)` in same-user hosts), rejecting unprivileged callers before unmarshaling with `ERROR_ACCESS_DENIED (5)`.
 - **LPAC exclusion (`[RECOMMENDED]`):** Servers **SHOULD** omit `S-1-15-2-2` (`ALL RESTRICTED APPLICATION PACKAGES`, LPAC—used by headless workers like browser content renderers) unless explicitly serving LPAC sandboxes.
 
 **Failure Modes & Traps:**
@@ -373,7 +373,7 @@ typedef struct _TOKEN_SECURITY_ATTRIBUTES_INFORMATION { /* x86: 12 B | x64/ARM64
 | `sh_reg_key` | `0x07` | Registry keys (`KEY_READ`, etc.) | `REG_OPTION_VOLATILE` takes `~878 ns` (`>130×` slower than read-only shared memory, `[OBSERVED]`) |
 | `sh_pipe` | `0x0C` | Pre-connected pipes (`FILE_GENERIC_READ \| FILE_GENERIC_WRITE`) | Streaming: `~6–8 µs` (`<= 16 KB`), `~151 µs` (`1 MB`) (`[OBSERVED]`) |
 
-*(Note: `[callback]` procedures reject all handle parameters with `MIDL2215` `[MIDL]`.)*
+*(Note: MIDL `[callback]` procedures are strictly synchronous nested calls on the client's active calling thread—not unsolicited server push—create UI/COM re-entrancy hazards, and reject all handle parameters with `MIDL2215` `[MIDL]`; use `sh_event` + pull or `[async]` long-poll instead.)*
 
 **Normative Rules (Access Masks & Ownership):**
 - **Defense-in-depth access masks (`[SDK]` / `[RECOMMENDED]`):** Set a non-zero mask in DCE `FC_SYSTEM_HANDLE.AccessMask` / NDR64 `NDR64_SYSTEM_HANDLE_FORMAT.DesiredAccess` (`um\ndr64types.h:241-246`, `[SDK]`); `0` duplicates the sender's full rights. Senders **SHOULD** narrow via `DuplicateHandle` before sending **and** enforce the descriptor mask.
@@ -425,6 +425,8 @@ Observed Windows 11 Build `26300` behavior (`[OBSERVED]`) on persistent `[contex
 | **Two distinct `hEvent`s: `Disconnect (1)` + `CallCancel (2)`** | **Both `0`** | **`h_disconnect_event` fires** | **`h_cancel_event` fires** | **`h_cancel_event` fires** |
 
 - **Normative Rule:** To detect both client crash and live cancellation with zero polling, servers **MAY** subscribe `Disconnect (1)` (`[API]`) and `CallCancel (2)` (`[SDK]`/`[OBSERVED]`, header-commented internal for Windows) on **two distinct `hEvent` handles**. If strictly avoiding SDK-internal enum values, subscribe `Disconnect (1)` only and detect live cancels via periodic `RpcServerTestCancel(RpcAsyncGetCallHandle(p_async))` (`[API]`) or an explicit cancel RPC.
+
+- **Server-Side `RpcAsyncAbortCall` vs. `RpcAsyncCompleteCall` (`[API]` / `[SDK]` `shared\rpcasync.h:220`):** A server manager terminates each async call with **either** `RpcAsyncCompleteCall(p_async, &reply)` (normal return, marshaling `[out]` parameters) **or** `RpcAsyncAbortCall(p_async, ExceptionCode)` (aborting with an RPC/Win32 status code, bypassing `[out]` marshaling and surfacing `ExceptionCode` as the client's `RpcAsyncCompleteCall` return status). Both APIs consume `p_async` and release the parked call (unblocking `[context_handle]` rundown); servers **MUST NEVER** call both on the same `RPC_ASYNC_STATE` (nor free/unsubscribe before draining `PTP_WAIT`s per Constraint 4).
 
 **Constraint 4 (Race-Free, Deadlock-Free `PTP_WAIT` → `PTP_WORK` Teardown, `[API]` / `[OBSERVED]` / `[RECOMMENDED]`):**
 Calling `RpcAsyncCompleteCall` while a notification is still subscribed or a `PTP_WAIT` is armed risks a **`rpcrt4.dll` use-after-free**; calling `WaitForThreadpoolWaitCallbacks` inside that `PTP_WAIT` callback **self-deadlocks**; and `[API]` (`RpcServerUnsubscribeForNotification`) requires comparing `[out] NotificationsQueued` against the number of notifications received so cleanup waits for any already-queued notification callback before closing handles. Servers **MUST** synchronize dispatch arming with `arm_lock` **before** subscribing/arming/launching, refcount `ctx` across dispatch + worker + `complete_work`, and hand off completion to a dedicated `PTP_WORK`:
@@ -638,7 +640,7 @@ typedef struct _RPC_ASYNC_STATE {
 
 **Contract (`[API]` / `[OBSERVED]`):** Synchronous `ncalrpc` calls **cannot** enforce client-side timeouts:
 - Microsoft Learn [`RpcBindingSetOption`](https://learn.microsoft.com/en-us/windows/win32/api/rpcdce/nf-rpcdce-rpcbindingsetoption) (`[API]`): *"For datagram, asynchronous, or local RPC calls, this option is ignored by the RPC run-time."*
-- Microsoft Learn [`RpcMgmtSetComTimeout`](https://learn.microsoft.com/en-us/windows/win32/api/rpcdce/nf-rpcdce-rpcmgmtsetcomtimeout) (`[API]`): *"This option is ignored for `ncalrpc` and `ncadg_*` protocol sequences."*
+- Microsoft Learn [`RpcMgmtSetComTimeout`](https://learn.microsoft.com/en-us/windows/win32/api/rpcdce/nf-rpcdce-rpcmgmtsetcomtimeout) (`[API]`): *"This option is ignored for `ncalrpc` and `ncadg_*` protocol sequences."* (Similarly, `RpcCancelThread` / `RpcCancelThreadEx` [`shared\rpcdce.h:2697-2704`, `[SDK]`] is not a viable bounded-timeout mechanism on synchronous `ncalrpc` calls.)
 - **Trap (`[OBSERVED]`):** `RpcBindingSetOption(binding, RPC_C_OPT_CALL_TIMEOUT /*12*/, ms)` returns `0 (RPC_S_OK)` and stores the value for `RpcBindingInqOption`, yet sync `ncalrpc` blocks indefinitely (whereas `ncacn_np`/`ncacn_ip_tcp` abort with `1818`).
 
 | Bounded-Wait Pattern | Fast Path (`<=` Budget) | Overflow Path (`>` Budget) | Trade-Offs & Guarantees |
@@ -652,6 +654,8 @@ typedef struct _RPC_ASYNC_STATE {
 |---|---|---:|---|---|
 | `RpcAsyncCancelCall(&a, FALSE)` | **Cooperative:** signals server, waits for completion | `~0.77 ms` (polled) | Fires `CallCancel (2)` + `RpcServerTestCancel() == RPC_S_OK`; no `Disconnect (1)`. | Blocks if server is hung. |
 | `RpcAsyncCancelCall(&a, TRUE)` | **Abortive:** immediately abandons client wait | **`~0.06–0.08 ms` (`~77 µs`)** | Fires `CallCancel (2)` + `RpcServerTestCancel() == RPC_S_OK` (`Disconnect (1)` on ALPC disconnect). | `RpcAsyncCompleteCall` returns `1818 (RPC_S_CALL_CANCELLED)`. **Does NOT signal `hEvent`!** |
+
+**Delivery & Retry Semantics (`[API]` / `[RECOMMENDED]`):** WinRPC provides at-most-once *transport*, **not** exactly-once execution. **`RPC_S_CALL_FAILED_DNE (1727)`** guarantees the call failed before reaching server execution (safe to retry blindly), whereas **`RPC_S_CALL_FAILED (1726)`** (server crash mid-call) and **`RPC_S_CALL_CANCELLED (1818)`** (abortive client cancel) are **outcome-ambiguous**—the server may already have executed a side-effecting mutation. Furthermore, cancellation (`RpcAsyncCancelCall` / `RpcServerTestCancel`) is advisory and never rolls back server-side mutations. Do **not** blindly replay non-idempotent RPCs after `1726` or `1818` without application-level idempotency keys or monotonic epochs (`Wait-or-Promote`).
 
 **Multiplexing & Race-Free Client Cancel Barrier (`[API]` / `[OBSERVED]` / `[RECOMMENDED]`):**
 - Reuse **one persistent `RPC_BINDING_HANDLE` per client process**: it multiplexes concurrent sync and `[async]` calls with **zero HoL blocking** (`~20 µs` mean alongside a `100 ms` async call, `[OBSERVED]`) and zero FIFO wire desync after abortive cancel (unlike `CancelIoEx` on pipes). Concurrent `[async]` calls on the same `[context_handle]` require `NoSerialize (0x04)` (§3.1).
@@ -774,17 +778,25 @@ Cross-checked against Windows SDK `10.0.28000.0` (`[SDK]`) headers `shared\winer
 | `ERROR_NOT_OWNER` | `288` (`0x120`) | `winerror.h:1999` | Cross-thread `ReleaseMutex` on `sh_mutex` from thread pool / IOCP / worker callback |
 | `RPC_S_ASYNC_CALL_PENDING` (`= ERROR_IO_PENDING`) | `997` (`0x3E5`) | `rpcnterr.h:43` | `RpcAsyncGetCallStatus` (or transient `RpcAsyncCompleteCall` post-abort) while `[async]` call is in flight |
 | `ERROR_INVALID_SERVICE_ACCOUNT` | `1057` (`0x421`) | `winerror.h:6858` | Passing `L""` instead of `NULL` for `lpPassword` in `ChangeServiceConfigW` for `NT SERVICE\<Name>` |
+| `ERROR_NONE_MAPPED` | `1332` (`0x534`) | `winerror.h:8908` | Local name-lookup failure on unresolvable string `ServerPrincName` in `QOS` v1 (not `RPC_S_SEC_PKG_ERROR = 1825`) |
+| `ERROR_BAD_IMPERSONATION_LEVEL` | `1346` (`0x542`) | `winerror.h:9025` | `OpenThreadToken(..., OpenAsSelf = FALSE)` or opening securable objects under `RPC_C_IMP_LEVEL_IDENTIFY` |
 | `ERROR_TIMEOUT` | `1460` (`0x5B4`) | `winerror.h:10059` | Cross-process `WaitOnAddress` failure (strictly intra-process API) |
 | `RPC_S_INVALID_ENDPOINT_FORMAT` | `1706` (`0x6AA`) | `winerror.h:10874` | Empty endpoint string passed to `RpcServerUseProtseqEpW` |
+| `RPC_S_UNKNOWN_IF` | `1717` (`0x6B5`) | `winerror.h:10973` | Interface UUID or `MajorVersion` mismatch (or `Server.MinorVersion < Client.MinorVersion`) |
 | `RPC_S_SERVER_UNAVAILABLE` | `1722` (`0x6BA`) | `winerror.h:11018` | Server stopped, restart gap, AC-trapped port, or dormant static-endpoint service |
-| `RPC_S_CALL_FAILED` | `1726` (`0x6BE`) | `winerror.h:11054` | Server terminated while an RPC call was in flight |
-| `RPC_S_CALL_FAILED_DNE` | `1727` (`0x6BF`) | `winerror.h:11063` | Call failed before reaching server execution ("Did Not Execute") |
+| `RPC_S_CALL_FAILED` | `1726` (`0x6BE`) | `winerror.h:11054` | Server terminated while an RPC call was in flight (outcome-ambiguous; do not blindly retry non-idempotent calls) |
+| `RPC_S_CALL_FAILED_DNE` | `1727` (`0x6BF`) | `winerror.h:11063` | Call failed before reaching server execution ("Did Not Execute"; retry-safe) |
 | `RPC_S_UNSUPPORTED_TRANS_SYN` | `1730` (`0x6C2`) | `winerror.h:11090` | `x86` DCE NDR client connecting to an NDR64-only 64-bit server |
+| `RPC_S_INVALID_BOUND` (`= RPC_X_INVALID_BOUND`) | `1734` (`0x6C6`) | `winerror.h:11117` / `rpcnterr.h:52` | `[range(min, max)]` or array-bound validation rejection inside NDR unmarshaling |
 | `RPC_S_DUPLICATE_ENDPOINT` | `1740` (`0x6CC`) | `winerror.h:11162` | Kernel ALPC rejection of squatter attempting to claim an already-bound static `ncalrpc` endpoint |
+| `RPC_S_PROCNUM_OUT_OF_RANGE` | `1745` (`0x6D1`) | `winerror.h:11207` | Client invoked an `OpNum` beyond the registered server dispatch table (e.g., newer minor-version client vs. older server) |
 | `EPT_S_NOT_REGISTERED` | `1753` (`0x6D9`) | `winerror.h:11279` | `epmapper` UUID squatting suppressing SCM `RPC_INTERFACE_EVENT` trigger, or unregistered dynamic interface |
 | `RPC_S_CANNOT_SUPPORT` | `1764` (`0x6E4`) | `winerror.h:11378` | SEH raised immediately when specifying `RpcNotificationTypeHwnd` on `ncalrpc` |
 | `RPC_X_NULL_REF_POINTER` | `1780` (`0x6F4`) | `winerror.h:11513` | Passing `NULL` to a `[ref]` param (use `[unique]` or non-null 1-byte dummy sentinel for empty `[in, size_is(0)]` arrays) |
-| `RPC_S_CALL_CANCELLED` | `1818` (`0x71A`) | `winerror.h:11855` | Returned by `RpcAsyncCompleteCall` after abortive `RpcAsyncCancelCall(TRUE)` |
+| `RPC_X_BAD_STUB_DATA` | `1783` (`0x6F7`) | `winerror.h:11540` | Malformed NDR wire payload, truncated buffer, or `/robust` correlation check failure |
+| `RPC_S_CALL_CANCELLED` | `1818` (`0x71A`) | `winerror.h:11855` | Returned by `RpcAsyncCompleteCall` after abortive `RpcAsyncCancelCall(TRUE)` (outcome-ambiguous; does not roll back server mutations) |
+| `RPC_S_SEC_PKG_ERROR` | `1825` (`0x721`) | `winerror.h:11918` | Security package error returned by SSP (distinct from `ERROR_NONE_MAPPED = 1332`) |
+| `RPC_X_WRONG_STUB_VERSION` | `1829` (`0x725`) | `winerror.h:11954` | Incompatible `MIDL_STUB_DESC.Version` vs. runtime interpreter expectation |
 
 ### 6.2 Companion Win32 C-ABI Reference (For Headerless FFI)
 
